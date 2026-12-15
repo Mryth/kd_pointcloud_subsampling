@@ -16,8 +16,11 @@ N_FULL = 1024          # points in the dense cloud
 IN_CH = 4              # (x, y, z, intensity)
 
 
-def volume_to_cloud(vol, n_points=N_FULL, rng=None, gamma=1.5):
-    """uint8 volume (28,28,28) -> (n_points, 4) float32 point cloud."""
+def volume_to_cloud(vol, n_points=N_FULL, rng=None, gamma=1.5, normalize="unit"):
+    """uint8 volume (28,28,28) -> (n_points, 4) float32 point cloud.
+    normalize="unit": centre on the cloud mean, scale to the unit ball (default, per-cloud).
+    normalize="fixed": same transform for every cloud (cube centre -> 0, cube corner -> norm 1),
+    which keeps absolute positions and distances. Same sampled voxels in both cases."""
     rng = rng or np.random.default_rng()
     v = vol.astype(np.float32)
     v = (v - v.min()) / (v.max() - v.min() + 1e-9)        # per-volume [0,1]
@@ -32,18 +35,20 @@ def volume_to_cloud(vol, n_points=N_FULL, rng=None, gamma=1.5):
     feat = inten[idx][:, None]                            # (n,1) intensity
     # normalise coords: centre + scale to unit ball
     pts = pts / 27.0 * 2.0 - 1.0
-    pts = pts - pts.mean(0, keepdims=True)
-    scale = np.linalg.norm(pts, axis=1).max() + 1e-9
-    pts = pts / scale
+    if normalize == "unit":
+        pts = pts - pts.mean(0, keepdims=True)
+        pts = pts / (np.linalg.norm(pts, axis=1).max() + 1e-9)
+    else:
+        pts = pts / np.float32(np.sqrt(3.0))
     return np.concatenate([pts, feat], axis=1).astype(np.float32)   # (n,4)
 
 
-def build_clouds(npz_path, split, n_full=N_FULL, seed=0):
+def build_clouds(npz_path, split, n_full=N_FULL, seed=0, normalize="unit"):
     """Return (clouds [M,n_full,4], labels [M])."""
     d = np.load(npz_path)
     X, y = d[f"{split}_images"], d[f"{split}_labels"].ravel().astype(np.int64)
     rng = np.random.default_rng(seed)
-    clouds = np.stack([volume_to_cloud(X[i], n_full, rng) for i in range(len(X))])
+    clouds = np.stack([volume_to_cloud(X[i], n_full, rng, normalize=normalize) for i in range(len(X))])
     return clouds.astype(np.float32), y
 
 

@@ -41,7 +41,7 @@ def teacher(in_ch=4, n_classes=2):
 
 
 def student(in_ch=4, n_classes=2):
-    """Lightweight PointNet (~5-6x fewer params) — the model we want to make robust."""
+    """Lightweight PointNet (~54k params, ~15x fewer) — the model we want to make robust."""
     return PointNet(in_ch, n_classes, convs=(32, 32, 64), emb=256, cls=(128,))
 
 

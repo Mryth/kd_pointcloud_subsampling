@@ -43,10 +43,12 @@ Why it's a good question: it's **specific** (robustness, not just accuracy), **f
 (we can plot a curve and check), and **practically motivated** (sparse medical scans are real).
 
 > ✅ **The project is complete.** Sections 4–9 cover the first half (data, models, baselines);
-> sections 10–15 cover the second half (statistics over 5 seeds, the distillation itself, the
-> verdict, and a final experiment). **Spoiler:** with a point-cloud teacher, **H1 is refuted**
-> (section 12 explains why). Section 13 then tests that explanation with a teacher that really
-> knows more — and there, distillation **does** make the student more robust.
+> sections 10–13 cover the second half (statistics over 5 seeds, the distillation itself, the
+> verdict, and a cross-modal experiment). Sections 14–15 check everything again and find a
+> better student. **Spoiler:** with a point-cloud teacher, **H1 is refuted** (section 12 explains
+> why). A 3D CNN teacher helps a little (section 13), but its gain shrinks on replication
+> (section 14). The biggest win turns out to be how we place the points (section 14). With that
+> fixed, the teacher finally makes the student degrade a bit more gracefully (section 15).
 
 ---
 
@@ -107,7 +109,8 @@ recipe (`src/data.py`):
 3. Take **1024 points**; each point carries **4 numbers**: its position `(x, y, z)` **plus its
    intensity** (a 4th feature that helps distinguish nodule tissue).
 4. **Normalise the coordinates** — centre them and scale to the unit ball — so every nodule
-   lives in the same coordinate range regardless of size/position.
+   lives in the same coordinate range regardless of size/position. *(Section 14 shows this
+   step was a mistake: it throws away where the points sit relative to the nodule's centre.)*
 
 The picture `presentation/assets/pointcloud_subsampling.png` shows one nodule rendered this
 way at 1024 → 256 → 64 → 16 points: you can literally watch the shape dissolve as points are
@@ -180,7 +183,7 @@ ROC-AUC as we remove points:
 points). Sub-sampling genuinely hurts — so there *is* something for KD to improve. Good.
 
 **② An honest surprise: the tiny student matches the big teacher** at full density (0.810 vs
-0.791). Why? NoduleMNIST3D is **small and hard** (even dedicated 3D CNNs cap around AUC ~0.87),
+0.791). Why? NoduleMNIST3D is **small and hard** (the 3D CNNs published with MedMNIST v2 reach AUC 0.84–0.89),
 so the teacher's extra capacity doesn't buy accuracy — it likely just **overfits** 1158
 examples. This is the kind of result the assignment explicitly wants us to report honestly.
 
@@ -336,10 +339,9 @@ accuracy on top of it.
 **③ The gain shrinks with sparsity.** With 16 points there is not much left from which to
 rebuild the teacher's judgement, so the benefit drops to +0.02.
 
-**→ Final verdict.** H1 as first stated (distilling a teacher trained on the same dense clouds)
-is **refuted**. A refined H1 is **supported**: *knowledge distillation makes a point-cloud
-student more robust to sub-sampling when the teacher carries information the student cannot
-get by itself, and the student is trained on thinned inputs.*
+**④ But the curve is lifted, not flattened.** H1 is about degrading *more gracefully*. From
+1024 to 16 points, the distilled student loses 0.158 AUC against 0.142 for `aug` (p = 0.04). It
+is better everywhere but falls slightly faster, so at this stage H1 is **not** confirmed.
 
 (Honest footnote: `aug` scores 0.779 here vs 0.791 in section 12 with the same code — GPU
 non-determinism and library versions, within one seed-std. All comparisons above are paired
@@ -347,33 +349,100 @@ inside the same run, so this does not affect them.)
 
 ---
 
-## 14. Limits and what we would do next
+## 14. Checking everything again (`run_checks.py`)
 
-- **We erased nodule size.** Scaling every cloud to the unit ball removes the nodule's size —
-  one of the strongest malignancy cues for radiologists. Likely why every point-cloud model
-  caps near AUC 0.8, and part of why the voxel teacher is so much better. Fix: normalise with
-  a fixed constant, or add the radius as a feature, then check how much cross-modal KD still
-  adds.
-- **Small test set.** 310 nodules and 5 seeds: a real but tiny KD effect (±0.01) would be
-  invisible.
-- **Structured thinning** (holes, missing slices) instead of only random point removal.
-- **One threshold for all densities** is wrong (section 12); per-density calibration is
-  needed before any real use.
+Before presenting, we re-ran the key comparison from scratch and added four checks.
+
+**A fairer kind of p-value.** The 5 seeds change the training luck, but all of them are tested
+on the *same* 310 nodules. If those nodules happened to suit one model, every seed would agree
+and the t-test would still say "significant". So we also **resample the patients** (bootstrap
+over test nodules, 2000 times) and report that 95 % interval too.
+
+**① Replication: the cross-modal gain shrinks.** Same code, new run, 5 seeds:
+`kd_robust_cm − aug` = +0.015 at 1024 points (4/5 seeds, patient interval [−0.000, +0.029]) and
++0.007 at 16 points (2/5). In section 13 it was +0.039 and +0.023. Across our three runs of this
+recipe, the gain at 1024 points is between +0.015 and +0.039. The teacher probably helps a
+little at full density, but it is not the clear win we first reported.
+
+**② The big surprise: how we placed the points.** We had written that the unit-ball scaling
+"erases the nodule's size". Checking it showed this is mostly wrong. MedMNIST crops every nodule
+into the same 28 mm cube, and the cloud almost always fills the whole cube, so the scaling factor
+barely changes (±15 %). What the step really throws away is **where the points are relative to
+the cube centre**, which is where the nodule sits, because each cloud was recentred on its own
+average point. We added `normalize="fixed"`: the same transform for every cloud, with the very
+same sampled voxels.
+
+| # points | aug | kd_robust_cm | **aug, fixed** | **kd_robust_cm, fixed** |
+|---:|:-:|:-:|:-:|:-:|
+| 1024 | 0.797 | 0.811 | 0.867 | **0.884** |
+| 64 | 0.745 | 0.759 | 0.816 | **0.834** |
+| 16 | 0.653 | 0.659 | 0.750 | **0.761** |
+
+That is **+0.07 to +0.10 AUC for free** on 5/5 seeds, much more than any distillation trick, and
+half of the gap to the voxel teacher (0.934). On top of it the teacher adds about +0.017 (5/5
+seeds at 1024 points, patient interval [+0.006, +0.030]).
+
+**③ The threshold.** At the default threshold of 0.5, `aug` has a balanced accuracy of only 0.52
+at 1024 points: it calls almost everyone benign. Choosing the threshold on the validation set
+**for each density** brings it to 0.73 (0.81 for the best student). The AUC was fine all along;
+the threshold was wrong.
+
+## 15. A better student, chosen on validation (`run_improve.py`)
+
+We then tried improvements one at a time and kept each one only if it raised the **validation**
+score: fixed coordinates ✓, a fresh draw of 1024 points from the volume at every training step ✓,
+100 epochs instead of 40 ✓. Flips and rotations ✗, max + mean pooling ✗ and averaging the 5
+teachers ✗ did not help. The test set was used once, at the end. Same student size (54k), points
+only at test time.
+
+| # points | aug | kd_robust_cm | **aug, improved** | **kd_robust_cm, improved** |
+|---:|:-:|:-:|:-:|:-:|
+| 1024 | 0.794 | 0.818 | 0.875 | **0.886** |
+| 64 | 0.764 | 0.782 | 0.824 | **0.847** |
+| 32 | 0.703 | 0.717 | 0.787 | **0.814** |
+| 16 | 0.656 | 0.642 | 0.758 | **0.782** |
+
+**Now the teacher's gain grows as points disappear:** +0.011 at 1024 points (not significant),
+then +0.023 at 64 and +0.024 at 16 (5/5 seeds, patient interval above 0). The AUC drop from 1024
+to 16 points is 0.104 instead of 0.117 (p = 0.02, 5/5 seeds). For the first time, distillation
+makes the student degrade **more gracefully**, which is what H1 was about.
+
+**→ Final verdict.**
+- H1 as first stated (a teacher trained on the same dense clouds) is **refuted**.
+- **Robustness mostly comes from the data side**: training on thinned clouds and placing the
+  points consistently.
+- A teacher that knows more (a 3D CNN on the full volume) gives a **small extra** robustness
+  (≈ +0.01–0.02 AUC), and only once the student's input is good enough to use it.
+- That last result is supported, not established: 5 seeds, one recipe, small effect, and many
+  tests run along the way.
+
+## 16. Limits and what we would do next
+
+- **Small test set.** 310 nodules (64 malignant): effects below ~0.01 AUC are out of reach.
+- **Patients.** MedMNIST splits by nodule; we could not check that no patient is in two splits.
+- **Many comparisons, no correction.** Several p ≈ 0.02–0.05 would not survive a strict
+  correction for multiple tests.
+- **The voxel teacher (0.93) beats the published MedMNIST v2 baselines (0.84–0.91).** We have not
+  explained why. One cue: the dataset drops the ambiguous malignancy-3 nodules.
+- **Next steps.** Retune T and α with the improved recipe; try a local-neighbourhood model
+  (PointNet++, DGCNN); test structured thinning (holes, missing slices); evaluate on an
+  external dataset (LIDC-IDRI with patient-level splits).
 
 ---
 
-## 15. Done
+## 17. Done
 
-- ✅ Data pipeline, now fully reproducible (`prepare_data.py` rebuilds the clouds bit-for-bit).
+- ✅ Data pipeline, fully reproducible (`prepare_data.py` rebuilds the clouds bit-for-bit).
 - ✅ Teacher / student baselines, single seed (first half) and 5 seeds (second half).
 - ✅ Six training variants incl. the `aug` control and a robust teacher.
-- ✅ Cross-modal KD from a 3D CNN teacher, which tests (and supports) the explanation.
-- ✅ Statistics: mean ± std, bootstrap CIs, paired tests.
-- ✅ Honest conclusion: original H1 refuted, refined H1 supported, with the reasons and limits.
+- ✅ Cross-modal KD from a 3D CNN teacher, replicated, with patient-level intervals.
+- ✅ A better student found on validation (AUC 0.79 → 0.886 at 1024 pts, 0.65 → 0.782 at 16).
+- ✅ Honest conclusion: original H1 refuted; data choices matter most; a small, supported KD
+  effect on robustness once the student's input is right.
 
 ---
 
-## 16. Where everything lives
+## 18. Where everything lives
 
 ```
 kd_pointcloud_subsampling/
@@ -392,6 +461,8 @@ kd_pointcloud_subsampling/
 ├── run_kd.py                      # (T, α) sweep + 5 student variants × 5 seeds
 ├── run_robust_teacher.py          # robust teacher + distilled students
 ├── run_crossmodal.py              # 3D CNN teacher + cross-modal students
+├── run_checks.py                  # replication, patient bootstrap, fixed coords, thresholds
+├── run_improve.py                 # validation search for a better student recipe
 ├── notebooks/01_pointclouds_robustness.ipynb   # narrated, reproducible (FR)
 ├── models/teacher.pt, student_scratch.pt  (+ per-seed *_s{0..4}.pt, not versioned)
 ├── results*.json, robustness_curves*.png
@@ -403,7 +474,7 @@ kd_pointcloud_subsampling/
 **To reproduce the numbers:** create the venv (`uv venv .venv && uv pip install --python
 .venv/bin/python -r requirements.txt`), then run `run_seeds.py` → `run_kd.py` →
 `run_robust_teacher.py` (~35 min in total on a GTX 1650) → `run_crossmodal.py` (~15 min on an
-RTX 5060). The dataset is already downloaded;
+RTX 5060) → `run_checks.py` (~60 min on a GTX 1650) → `run_improve.py` (~60 min). The dataset is already downloaded;
 nothing else needs the network.
 
 *(Written in English to match the README; happy to give a French version for the report.)*
